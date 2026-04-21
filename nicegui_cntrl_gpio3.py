@@ -155,7 +155,7 @@ def make_socket_svg() -> str:
 ui.add_head_html("""
 <style>
 body { background: #eef1f7; }
-.gpio3-page { max-width: 1600px; margin: 26px auto; padding: 8px 18px 24px 18px; }
+.gpio3-page { max-width: 1600px; margin: 20px 0 0 20px; padding: 8px 12px 16px 12px; }
 .gpio3-banner { background: #2f5fbe; color: white; border-radius: 14px; padding: 12px 0; text-align: center; font-size: 2.0rem; font-weight: 800; letter-spacing: 0.02em; box-shadow: 0 1px 0 rgba(0,0,0,0.15) inset; margin-bottom: 18px; }
 .sysinfo-block { margin: 0 0 16px 0; padding: 2px 2px 6px 2px; }
 .sysinfo-line { color: #273043; font-size: 1.02rem; line-height: 1.5; }
