@@ -246,6 +246,8 @@ body { background: #eef1f7; }
 .gpio3-name-cell { padding-top: 3px; padding-bottom: 3px; }
 .gpio3-name-text { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .grouping-name-dom-input { width: 100%; height: 26px; box-sizing: border-box; border: 1px solid #b9c5db; border-radius: 4px; padding: 2px 6px; font-size: 0.90rem; color: #273043; background: #fff; }
+.grouping-title-input { width: 100%; box-sizing: border-box; border: 1px solid transparent; border-radius: 6px; padding: 2px 6px 4px 2px; font-size: 1.55rem; font-weight: 800; line-height: 1.2; color: #2f5fbe; background: transparent; outline: none; }
+.grouping-title-input:hover, .grouping-title-input:focus { border-color: #b9c5db; background: #fff; }
 </style>
 <script>
 window.__gpio3ServerEpochMs = __GPIO3_SERVER_EPOCH_MS__;
@@ -304,6 +306,14 @@ function getCustomNames() {
 }
 function setCustomNames(names) {
     localStorage.setItem('gpio3_grouping_names', JSON.stringify(names || {}));
+}
+function getGroupingTitle() {
+    const title = localStorage.getItem('gpio3_grouping_title');
+    return title && title.trim() ? title : 'Your Grouping';
+}
+function setGroupingTitle(title) {
+    const cleaned = String(title || '').trim();
+    localStorage.setItem('gpio3_grouping_title', cleaned || 'Your Grouping');
 }
 function getRowPin(row) {
     const pinFromRow = Number(row?.dataset?.pin || '');
@@ -495,19 +505,45 @@ function startServerBasedClock() {
     setInterval(render, 1000);
     timeEl.dataset.clockBound = '1';
 }
+function bindGroupingTitleInput() {
+    const input = document.getElementById('grouping-title-input');
+    if (!input) return;
+    const applyStored = () => {
+        const stored = getGroupingTitle();
+        if (document.activeElement !== input) input.value = stored;
+    };
+    applyStored();
+    if (input.dataset.bound === '1') return;
+    input.addEventListener('input', () => setGroupingTitle(input.value));
+    input.addEventListener('blur', () => {
+        const cleaned = String(input.value || '').trim();
+        const finalValue = cleaned || 'Your Grouping';
+        input.value = finalValue;
+        setGroupingTitle(finalValue);
+    });
+    input.addEventListener('keydown', event => {
+        if (event.key === 'Enter') {
+            event.preventDefault();
+            input.blur();
+        }
+    });
+    input.dataset.bound = '1';
+}
 window.gpio3HighlightPin = gpio3HighlightPin;
 window.gpio3ClearPin = gpio3ClearPin;
 window.bindSocketHoverHandlers = bindSocketHoverHandlers;
 window.bindClientDragDrop = bindClientDragDrop;
 window.applyGroupingState = applyGroupingState;
 window.startServerBasedClock = startServerBasedClock;
+window.bindGroupingTitleInput = bindGroupingTitleInput;
 window.addEventListener('load', () => {
     bindSocketHoverHandlers();
     bindClientDragDrop();
     applyGroupingState();
     startServerBasedClock();
+    bindGroupingTitleInput();
 });
-setTimeout(() => { bindSocketHoverHandlers(); bindClientDragDrop(); applyGroupingState(); startServerBasedClock(); }, 200);
+setTimeout(() => { bindSocketHoverHandlers(); bindClientDragDrop(); applyGroupingState(); startServerBasedClock(); bindGroupingTitleInput(); }, 200);
 </script>
 """.replace('__GPIO3_SERVER_EPOCH_MS__', str(int(time.time() * 1000))))
 
@@ -839,7 +875,7 @@ def render_main_panels() -> None:
             ui.html(f'<div class="socket-wrap">{make_socket_svg()}</div>')
 
         with ui.column().classes('grouping-panel gap-2'):
-            ui.label('Your Grouping').classes('table-title')
+            ui.html('<input id="grouping-title-input" class="grouping-title-input" type="text" value="Your Grouping" spellcheck="false" />')
             with ui.column().classes('gpio3-table gap-0'):
                 render_header()
                 with ui.column().classes('gap-0 sortable-list gpio3-drop-zone target-grouping grouping-body'):
