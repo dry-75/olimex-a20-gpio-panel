@@ -123,3 +123,11 @@ in the appropriate GPIO group.
 ## Repository status
 
 Early experimental version.
+
+
+### *Last Notes*
+
+ChatGPT wrote & iteratively adjusted stuff to work.. I'm just using it, and happy it does what I want. 
+Also, these all notes are done by the bot based on the iterations to create the script.
+
+
