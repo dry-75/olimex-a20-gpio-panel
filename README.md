@@ -110,6 +110,11 @@ Typical NiceGUI address:
 http://localhost:8080
 ```
 
+### Example runtime view
+
+<img width="2121" height="1262" alt="image" src="https://github.com/user-attachments/assets/22a3417a-257b-4718-9ed2-1ba82e51fc49" />
+
+
 ## Notes
 
 This is a development/debugging tool, not a production GPIO safety layer.
