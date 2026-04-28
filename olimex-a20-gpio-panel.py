@@ -248,6 +248,7 @@ body { background: #eef1f7; }
 .grouping-name-dom-input { width: 100%; height: 26px; box-sizing: border-box; border: 1px solid #b9c5db; border-radius: 4px; padding: 2px 6px; font-size: 0.90rem; color: #273043; background: #fff; }
 </style>
 <script>
+window.__gpio3ServerEpochMs = __GPIO3_SERVER_EPOCH_MS__;
 function clearAllHighlights() {
     document.querySelectorAll('.sock-pin').forEach(e => e.classList.remove('active'));
     document.querySelectorAll('.pin-highlight').forEach(e => e.classList.remove('pin-highlight'));
@@ -475,21 +476,40 @@ function bindClientDragDrop() {
         zone.dataset.dropBound = '1';
     });
 }
+function startServerBasedClock() {
+    const timeEl = document.getElementById('server-time-label');
+    if (!timeEl || timeEl.dataset.clockBound === '1') return;
+    const serverEpochMs = Number(window.__gpio3ServerEpochMs || 0);
+    if (!Number.isFinite(serverEpochMs) || serverEpochMs <= 0) return;
+    const clientStartMs = Date.now();
+    const pad = n => String(n).padStart(2, '0');
+    const formatStamp = ms => {
+        const d = new Date(ms);
+        return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}:${pad(d.getSeconds())}`;
+    };
+    const render = () => {
+        const elapsedMs = Date.now() - clientStartMs;
+        timeEl.textContent = `Time: ${formatStamp(serverEpochMs + elapsedMs)}`;
+    };
+    render();
+    setInterval(render, 1000);
+    timeEl.dataset.clockBound = '1';
+}
 window.gpio3HighlightPin = gpio3HighlightPin;
 window.gpio3ClearPin = gpio3ClearPin;
 window.bindSocketHoverHandlers = bindSocketHoverHandlers;
 window.bindClientDragDrop = bindClientDragDrop;
 window.applyGroupingState = applyGroupingState;
+window.startServerBasedClock = startServerBasedClock;
 window.addEventListener('load', () => {
     bindSocketHoverHandlers();
     bindClientDragDrop();
     applyGroupingState();
+    startServerBasedClock();
 });
-setTimeout(() => { bindSocketHoverHandlers(); bindClientDragDrop(); applyGroupingState(); }, 300);
-setTimeout(() => { bindSocketHoverHandlers(); bindClientDragDrop(); applyGroupingState(); }, 1000);
-setInterval(() => { bindSocketHoverHandlers(); bindClientDragDrop(); applyGroupingState(); }, 1500);
+setTimeout(() => { bindSocketHoverHandlers(); bindClientDragDrop(); applyGroupingState(); startServerBasedClock(); }, 200);
 </script>
-""")
+""".replace('__GPIO3_SERVER_EPOCH_MS__', str(int(time.time() * 1000))))
 
 
 def kernel_text() -> str:
@@ -832,8 +852,7 @@ with ui.column().classes('gpio3-page w-full gap-0'):
     with ui.column().classes('sysinfo-block gap-0'):
         ui.label(f'Host: {socket.gethostname()}').classes('sysinfo-line')
         ui.label(f'Kernel: {kernel_text()}').classes('sysinfo-line')
-        time_label = ui.label(f'Time: {now_text()}').classes('sysinfo-line')
+        ui.html(f'<div id="server-time-label" class="sysinfo-line">Time: {now_text()}</div>')
     render_main_panels()
 
-ui.timer(1.0, update_clock)
 ui.run(host='0.0.0.0', port=8080, title='GPIO-3 Monitor', show=False)
