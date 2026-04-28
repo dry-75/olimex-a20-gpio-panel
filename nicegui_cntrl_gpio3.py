@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import atexit
 import errno
+import html
 import platform
 import socket
 import time
@@ -57,8 +58,6 @@ GPIO3_ROWS = [
     {'pin': 40, 'name': 'PH27',               'chip': 'gpiochip0',  'line': 251,  'note': ''},
 ]
 
-LEFT_ROWS = [r for r in GPIO3_ROWS if r['pin'] % 2 == 1]
-RIGHT_ROWS = [r for r in GPIO3_ROWS if r['pin'] % 2 == 0]
 
 @dataclass
 class HeldOutput:
@@ -66,21 +65,69 @@ class HeldOutput:
     request: Any
     level: bool
 
+
+@dataclass
+class PinState:
+    pin: int
+    original_name: str
+    chip: str
+    line: int | None
+    note: str
+    value_text: str = ''
+    value_style: str = 'value-unread'
+    output_checked: bool = False
+    locked: bool = False
+
+    @property
+    def is_gpio(self) -> bool:
+        return self.line is not None
+
+    @property
+    def linux_name(self) -> str:
+        if self.line is None:
+            return '-'
+        return f'{self.chip}/{self.line}'
+
+
 @dataclass
 class RowWidgets:
-    spec: dict[str, Any]
+    state: PinState
     value_label: ui.label
     read_button: ui.button
     output_checkbox: ui.checkbox
     lock_checkbox: ui.checkbox
 
+
+pin_states: dict[int, PinState] = {
+    spec['pin']: PinState(
+        pin=spec['pin'],
+        original_name=spec['name'],
+        chip=spec['chip'],
+        line=spec['line'],
+        note=spec['note'],
+        value_text='' if spec['line'] is None else '0',
+        value_style='value-unread',
+    )
+    for spec in GPIO3_ROWS
+}
 row_widgets: dict[int, RowWidgets] = {}
 held_outputs: dict[int, HeldOutput] = {}
 status_label: ui.label | None = None
 last_read_label: ui.label | None = None
 time_label: ui.label | None = None
+status_text = 'Ready. Drag rows between GPIO-3 and Your Grouping. Locked keeps an output line requested and driven until you untick Locked.'
+last_read_text = 'Last read: -'
 suppress_output_callback = False
 suppress_lock_callback = False
+
+
+def get_left_rows() -> list[PinState]:
+    return [pin_states[s['pin']] for s in GPIO3_ROWS if s['pin'] % 2 == 1]
+
+
+def get_right_rows() -> list[PinState]:
+    return [pin_states[s['pin']] for s in GPIO3_ROWS if s['pin'] % 2 == 0]
+
 
 def release_held_output(pin: int) -> None:
     held = held_outputs.pop(pin, None)
@@ -90,15 +137,19 @@ def release_held_output(pin: int) -> None:
         held.request.release()
     with suppress(Exception):
         held.chip.close()
+    pin_states[pin].locked = False
+
 
 def release_all_held_outputs() -> None:
     for pin in list(held_outputs.keys()):
         release_held_output(pin)
 
+
 atexit.register(release_all_held_outputs)
 
+
 def make_socket_svg() -> str:
-    width = 420
+    width = 360
     height = 780
     body_x = 120
     body_y = 40
@@ -124,44 +175,47 @@ def make_socket_svg() -> str:
         '.sock-title { font-family: Arial, sans-serif; font-size: 18px; font-weight:700; fill:#2f5fbe; }',
         '.sock-note { font-family: Arial, sans-serif; font-size: 12px; fill:#4a556d; }',
         '</style>',
-        '<text x="210" y="22" text-anchor="middle" class="sock-title">GPIO-3 socket</text>',
+        '<text x="180" y="22" text-anchor="middle" class="sock-title">GPIO-3 socket</text>',
         f'<rect x="{body_x}" y="{body_y}" width="{body_w}" height="{body_h}" rx="14" class="sock-body"/>',
         f'<rect x="{body_x + 18}" y="{body_y + 10}" width="{body_w - 36}" height="{body_h - 20}" rx="8" class="sock-inner"/>',
     ]
-    pin_lookup = {r['pin']: r for r in GPIO3_ROWS}
-    def pin_class(spec: dict[str, Any]) -> str:
-        if spec['name'] in ('5V', '3.3V'):
+
+    def pin_class(state: PinState) -> str:
+        if state.original_name in ('5V', '3.3V'):
             return 'power'
-        if spec['name'] == 'GND':
+        if state.original_name == 'GND':
             return 'ground'
         return 'signal'
+
     for i in range(20):
         odd_pin = 1 + i * 2
         even_pin = 2 + i * 2
         y = start_y + i * step_y
-        odd_spec = pin_lookup[odd_pin]
-        even_spec = pin_lookup[even_pin]
-        parts.append(f'<rect id="pin-{odd_pin}" data-pin="{odd_pin}" class="sock-pin {pin_class(odd_spec)}" x="{left_x}" y="{y}" width="{pin_w}" height="{pin_h}"/>')
-        parts.append(f'<rect id="pin-{even_pin}" data-pin="{even_pin}" class="sock-pin {pin_class(even_spec)}" x="{right_x}" y="{y}" width="{pin_w}" height="{pin_h}"/>')
+        odd_state = pin_states[odd_pin]
+        even_state = pin_states[even_pin]
+        parts.append(f'<rect id="pin-{odd_pin}" data-pin="{odd_pin}" class="sock-pin {pin_class(odd_state)}" x="{left_x}" y="{y}" width="{pin_w}" height="{pin_h}"/>')
+        parts.append(f'<rect id="pin-{even_pin}" data-pin="{even_pin}" class="sock-pin {pin_class(even_state)}" x="{right_x}" y="{y}" width="{pin_w}" height="{pin_h}"/>')
         left_num_x = body_x - 14
         right_num_x = body_x + body_w + 14
         num_y = y + pin_h / 2
         parts.append(f'<text x="{left_num_x}" y="{num_y}" text-anchor="end" class="sock-num">{odd_pin}</text>')
         parts.append(f'<text x="{right_num_x}" y="{num_y}" text-anchor="start" class="sock-num">{even_pin}</text>')
-    parts.append('<text x="210" y="752" text-anchor="middle" class="sock-note">Hover a table row or socket pin to cross-highlight</text>')
+    parts.append('<text x="180" y="752" text-anchor="middle" class="sock-note">Hover a table row or socket pin to cross-highlight</text>')
     parts.append('</svg>')
     return ''.join(parts)
+
 
 ui.add_head_html("""
 <style>
 body { background: #eef1f7; }
-.gpio3-page { max-width: 1600px; margin: 20px 0 0 20px; padding: 8px 12px 16px 12px; }
+.gpio3-page { max-width: 2450px; margin: 20px 0 0 20px; padding: 8px 12px 16px 12px; }
 .gpio3-banner { background: #2f5fbe; color: white; border-radius: 14px; padding: 12px 0; text-align: center; font-size: 2.0rem; font-weight: 800; letter-spacing: 0.02em; box-shadow: 0 1px 0 rgba(0,0,0,0.15) inset; margin-bottom: 18px; }
 .sysinfo-block { margin: 0 0 16px 0; padding: 2px 2px 6px 2px; }
 .sysinfo-line { color: #273043; font-size: 1.02rem; line-height: 1.5; }
 .main-split { width: 100%; align-items: flex-start; justify-content: flex-start; gap: 22px; flex-wrap: nowrap; }
 .gpio3-panel { background: white; border: 1px solid #98a9c9; border-radius: 18px; padding: 18px 14px 14px 14px; flex: 0 0 auto; }
-.socket-panel { background: white; border: 1px solid #98a9c9; border-radius: 18px; padding: 14px 14px 12px 14px; width: 430px; flex: 0 0 430px; }
+.socket-panel { background: white; border: 1px solid #98a9c9; border-radius: 18px; padding: 14px 14px 12px 14px; width: 370px; flex: 0 0 370px; }
+.grouping-panel { background: white; border: 1px solid #98a9c9; border-radius: 18px; padding: 14px 14px 12px 14px; width: 648px; flex: 0 0 648px; }
 .table-title { color: #2f5fbe; font-size: 1.55rem; font-weight: 800; line-height: 1.2; margin: 0 0 6px 2px; }
 .table-toolbar { width: 100%; display: flex; justify-content: flex-start; margin-bottom: 4px; }
 .gpio3-table { border: 1px solid #9aa9c6; overflow: hidden; background: #fff; }
@@ -183,6 +237,15 @@ body { background: #eef1f7; }
 .out-cell, .lock-cell { display: flex; justify-content: center; }
 .footer-note { color: #46506a; font-size: 0.92rem; }
 .socket-wrap { width: 100%; }
+.sortable-list { min-height: 34px; }
+.gpio3-row { cursor: default; }
+.drag-handle { cursor: grab; user-select: none; }
+.drag-handle.dragging { opacity: 0.55; }
+.gpio3-drop-zone.drop-active { background: #f2f7ff; box-shadow: inset 0 0 0 2px #7fa5ef; }
+.grouping-empty { min-height: 44px; display: flex; align-items: center; justify-content: center; color: #657084; font-size: 0.92rem; }
+.gpio3-name-cell { padding-top: 3px; padding-bottom: 3px; }
+.gpio3-name-text { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.grouping-name-dom-input { width: 100%; height: 26px; box-sizing: border-box; border: 1px solid #b9c5db; border-radius: 4px; padding: 2px 6px; font-size: 0.90rem; color: #273043; background: #fff; }
 </style>
 <script>
 function clearAllHighlights() {
@@ -218,44 +281,257 @@ function bindSocketHoverHandlers() {
         pinEl.dataset.bound = '1';
     });
 }
-window.addEventListener('load', bindSocketHoverHandlers);
-setTimeout(bindSocketHoverHandlers, 300);
-setTimeout(bindSocketHoverHandlers, 1000);
+function getGroupingPins() {
+    try {
+        const pins = JSON.parse(localStorage.getItem('gpio3_grouping_pins') || '[]');
+        return Array.isArray(pins) ? pins.map(v => Number(v)).filter(v => Number.isFinite(v)) : [];
+    } catch {
+        return [];
+    }
+}
+function setGroupingPins(pins) {
+    const cleaned = Array.from(new Set(pins.map(v => Number(v)).filter(v => Number.isFinite(v)))).sort((a, b) => a - b);
+    localStorage.setItem('gpio3_grouping_pins', JSON.stringify(cleaned));
+}
+function getCustomNames() {
+    try {
+        const names = JSON.parse(localStorage.getItem('gpio3_grouping_names') || '{}');
+        return names && typeof names === 'object' ? names : {};
+    } catch {
+        return {};
+    }
+}
+function setCustomNames(names) {
+    localStorage.setItem('gpio3_grouping_names', JSON.stringify(names || {}));
+}
+function getRowPin(row) {
+    const pinFromRow = Number(row?.dataset?.pin || '');
+    if (Number.isFinite(pinFromRow)) return pinFromRow;
+    const pinCell = row.querySelector('.gpio3-cell.pin');
+    return pinCell ? Number(pinCell.textContent.trim()) : NaN;
+}
+function getRowMeta(row) {
+    return {
+        originalName: row?.dataset?.originalName || '',
+        note: row?.dataset?.note || '',
+    };
+}
+function findRowByPin(pin) {
+    return Array.from(document.querySelectorAll('.gpio3-row')).find(row => getRowPin(row) === Number(pin)) || null;
+}
+function getGroupingBody() { return document.querySelector('.grouping-body'); }
+function getLeftBody() { return document.querySelector('.gpio3-left-body'); }
+function getRightBody() { return document.querySelector('.gpio3-right-body'); }
+function updateGroupingPlaceholder() {
+    const body = getGroupingBody();
+    const placeholder = document.querySelector('.grouping-empty');
+    if (!body || !placeholder) return;
+    const hasRows = body.querySelectorAll('.gpio3-row').length > 0;
+    placeholder.style.display = hasRows ? 'none' : 'flex';
+}
+function sortRowsIn(container) {
+    if (!container) return;
+    const rows = Array.from(container.querySelectorAll(':scope > .gpio3-row'));
+    rows.sort((a, b) => getRowPin(a) - getRowPin(b));
+    rows.forEach(row => container.appendChild(row));
+}
+function restoreDefaultNameCell(row) {
+    const nameCell = row.querySelector('.gpio3-name-cell');
+    if (!nameCell) return;
+    const meta = getRowMeta(row);
+    const currentInput = nameCell.querySelector('input');
+    if (!currentInput && nameCell.querySelector('.gpio3-name-text')) return;
+    nameCell.innerHTML = '';
+    const div = document.createElement('div');
+    div.className = 'gpio3-name-text';
+    div.textContent = meta.originalName;
+    if (meta.note) div.title = meta.note;
+    nameCell.appendChild(div);
+}
+function ensureGroupingNameInput(row) {
+    const nameCell = row.querySelector('.gpio3-name-cell');
+    if (!nameCell) return;
+    const pin = getRowPin(row);
+    const meta = getRowMeta(row);
+    const names = getCustomNames();
+    const wantedValue = Object.prototype.hasOwnProperty.call(names, String(pin)) ? String(names[String(pin)]) : meta.originalName;
+    let input = nameCell.querySelector('input');
+    if (!input) {
+        nameCell.innerHTML = '';
+        input = document.createElement('input');
+        input.type = 'text';
+        input.className = 'grouping-name-dom-input';
+        input.value = wantedValue;
+        input.addEventListener('input', () => {
+            const updated = getCustomNames();
+            updated[String(pin)] = input.value;
+            setCustomNames(updated);
+        });
+        nameCell.appendChild(input);
+    } else if (document.activeElement !== input) {
+        input.value = wantedValue;
+    }
+}
+function clearCustomName(pin) {
+    const names = getCustomNames();
+    delete names[String(pin)];
+    setCustomNames(names);
+}
+function moveRowToGrouping(pin, persist=true) {
+    const row = findRowByPin(pin);
+    const body = getGroupingBody();
+    if (!row || !body) return;
+    body.appendChild(row);
+    ensureGroupingNameInput(row);
+    sortRowsIn(body);
+    updateGroupingPlaceholder();
+    if (persist) {
+        const pins = getGroupingPins();
+        if (!pins.includes(Number(pin))) pins.push(Number(pin));
+        setGroupingPins(pins);
+    }
+}
+function moveRowToGpio3(pin, persist=true) {
+    const row = findRowByPin(pin);
+    const body = Number(pin) % 2 ? getLeftBody() : getRightBody();
+    if (!row || !body) return;
+    body.appendChild(row);
+    restoreDefaultNameCell(row);
+    sortRowsIn(body);
+    updateGroupingPlaceholder();
+    if (persist) {
+        const pins = getGroupingPins().filter(v => Number(v) !== Number(pin));
+        setGroupingPins(pins);
+        clearCustomName(pin);
+    }
+}
+function applyGroupingState() {
+    if (window.__gpio3_drag_active) return;
+    const grouped = new Set(getGroupingPins());
+    document.querySelectorAll('.gpio3-row').forEach(row => {
+        const pin = getRowPin(row);
+        if (!Number.isFinite(pin)) return;
+        const inGrouping = !!row.closest('.grouping-body');
+        if (grouped.has(pin)) {
+            if (!inGrouping) moveRowToGrouping(pin, false);
+            ensureGroupingNameInput(row);
+        } else {
+            if (inGrouping) moveRowToGpio3(pin, false);
+            restoreDefaultNameCell(row);
+        }
+    });
+    sortRowsIn(getLeftBody());
+    sortRowsIn(getRightBody());
+    sortRowsIn(getGroupingBody());
+    updateGroupingPlaceholder();
+}
+function setDropZoneState(active) {
+    document.querySelectorAll('.gpio3-drop-zone').forEach(zone => zone.classList.toggle('drop-active', !!active));
+}
+function bindClientDragDrop() {
+    document.querySelectorAll('.drag-handle').forEach(handle => {
+        if (handle.dataset.dragBound === '1') return;
+        handle.setAttribute('draggable', 'true');
+        handle.addEventListener('dragstart', event => {
+            const pin = handle.textContent.trim();
+            if (!pin) {
+                event.preventDefault();
+                return;
+            }
+            window.__gpio3_drag_active = true;
+            event.dataTransfer.setData('text/plain', pin);
+            event.dataTransfer.effectAllowed = 'move';
+            handle.classList.add('dragging');
+            setDropZoneState(true);
+        });
+        handle.addEventListener('dragend', () => {
+            handle.classList.remove('dragging');
+            window.__gpio3_drag_active = false;
+            setDropZoneState(false);
+            setTimeout(applyGroupingState, 20);
+        });
+        handle.dataset.dragBound = '1';
+    });
+    document.querySelectorAll('.gpio3-drop-zone').forEach(zone => {
+        if (zone.dataset.dropBound === '1') return;
+        zone.addEventListener('dragover', event => {
+            event.preventDefault();
+            event.dataTransfer.dropEffect = 'move';
+            zone.classList.add('drop-active');
+        });
+        zone.addEventListener('dragleave', () => zone.classList.remove('drop-active'));
+        zone.addEventListener('drop', event => {
+            event.preventDefault();
+            const pin = Number(event.dataTransfer.getData('text/plain'));
+            setDropZoneState(false);
+            window.__gpio3_drag_active = false;
+            if (!Number.isFinite(pin)) return;
+            if (zone.classList.contains('target-grouping')) {
+                moveRowToGrouping(pin, true);
+            } else {
+                moveRowToGpio3(pin, true);
+            }
+        });
+        zone.dataset.dropBound = '1';
+    });
+}
+window.gpio3HighlightPin = gpio3HighlightPin;
+window.gpio3ClearPin = gpio3ClearPin;
+window.bindSocketHoverHandlers = bindSocketHoverHandlers;
+window.bindClientDragDrop = bindClientDragDrop;
+window.applyGroupingState = applyGroupingState;
+window.addEventListener('load', () => {
+    bindSocketHoverHandlers();
+    bindClientDragDrop();
+    applyGroupingState();
+});
+setTimeout(() => { bindSocketHoverHandlers(); bindClientDragDrop(); applyGroupingState(); }, 300);
+setTimeout(() => { bindSocketHoverHandlers(); bindClientDragDrop(); applyGroupingState(); }, 1000);
+setInterval(() => { bindSocketHoverHandlers(); bindClientDragDrop(); applyGroupingState(); }, 1500);
 </script>
 """)
 
-def linux_text(spec: dict[str, Any]) -> str:
-    if spec['line'] is None:
-        return '-'
-    return f"{spec['chip']}/{spec['line']}"
 
 def kernel_text() -> str:
     u = platform.uname()
     return f'{u.system} {u.release} ({u.machine})'
 
+
 def now_text() -> str:
     return time.strftime('%Y-%m-%d %H:%M:%S')
 
+
 def set_status(text: str) -> None:
-    assert status_label is not None
-    status_label.text = text
+    global status_text
+    status_text = text
+    if status_label is not None:
+        status_label.text = text
+
 
 def set_last_read(text: str) -> None:
-    assert last_read_label is not None
-    last_read_label.text = text
+    global last_read_text
+    last_read_text = text
+    if last_read_label is not None:
+        last_read_label.text = text
+
 
 def update_clock() -> None:
-    assert time_label is not None
-    time_label.text = f'Time: {now_text()}'
+    if time_label is not None:
+        time_label.text = f'Time: {now_text()}'
 
-def set_value_visual(label: ui.label, text: str, style: str) -> None:
+
+def set_value_visual(label: ui.label, state: PinState, text: str, style: str) -> None:
+    state.value_text = text
+    state.value_style = style or ''
     label.text = text
     label.classes(remove='value-unread value-ok-high value-ok-low value-error')
     if style:
         label.classes(add=style)
 
-def sync_value_only(widgets: RowWidgets, level: bool) -> None:
-    set_value_visual(widgets.value_label, '1' if level else '0', 'value-ok-high' if level else 'value-ok-low')
+
+def sync_value_only(state: PinState, widgets: RowWidgets, level: bool) -> None:
+    set_value_visual(widgets.value_label, state, '1' if level else '0', 'value-ok-high' if level else 'value-ok-low')
+
 
 def set_output_checkbox_safely(widgets: RowWidgets, level: bool) -> None:
     global suppress_output_callback
@@ -265,6 +541,7 @@ def set_output_checkbox_safely(widgets: RowWidgets, level: bool) -> None:
     finally:
         suppress_output_callback = False
 
+
 def set_lock_checkbox_safely(widgets: RowWidgets, level: bool) -> None:
     global suppress_lock_callback
     suppress_lock_callback = True
@@ -273,68 +550,72 @@ def set_lock_checkbox_safely(widgets: RowWidgets, level: bool) -> None:
     finally:
         suppress_lock_callback = False
 
-def read_gpio_line(spec: dict[str, Any], widgets: RowWidgets) -> None:
-    pin = spec['pin']
-    name = spec['name']
-    if spec['line'] is None:
+
+def read_gpio_line(state: PinState, widgets: RowWidgets) -> None:
+    pin = state.pin
+    name = state.original_name
+    if state.line is None:
         set_status(f'Pin {pin} ({name}) is not a GPIO line.')
         return
     if pin in held_outputs:
         level = held_outputs[pin].level
-        sync_value_only(widgets, level)
+        sync_value_only(state, widgets, level)
         stamp = now_text()
         set_status(f'Pin {pin} ({name}) is locked and held at {"1" if level else "0"}.')
         set_last_read(f'Last read: {stamp}')
         return
-    chip_path = f'/dev/{spec["chip"]}'
+    chip_path = f'/dev/{state.chip}'
     req = None
     try:
         with gpiod.Chip(chip_path) as chip:
             settings = gpiod.LineSettings(direction=gpiod.line.Direction.INPUT)
-            req = chip.request_lines(consumer='gpio3-mon', config={spec['line']: settings})
-            value = req.get_value(spec['line'])
+            req = chip.request_lines(consumer='gpio3-mon', config={state.line: settings})
+            value = req.get_value(state.line)
             level = value == gpiod.line.Value.ACTIVE
-            sync_value_only(widgets, level)
+            sync_value_only(state, widgets, level)
             stamp = now_text()
             set_status(f'Pin {pin} ({name}) read {"1" if level else "0"}.')
             set_last_read(f'Last read: {stamp}')
     except OSError as e:
         if e.errno == errno.EBUSY:
-            set_value_visual(widgets.value_label, '?', 'value-error')
+            set_value_visual(widgets.value_label, state, '?', 'value-error')
             set_status(f'Pin {pin} ({name}) is busy. It is likely claimed by a driver or another process.')
         elif e.errno in (errno.EPERM, errno.EACCES):
-            set_value_visual(widgets.value_label, '?', 'value-error')
+            set_value_visual(widgets.value_label, state, '?', 'value-error')
             set_status(f'Permission denied reading pin {pin} ({name}).')
         else:
-            set_value_visual(widgets.value_label, '?', 'value-error')
+            set_value_visual(widgets.value_label, state, '?', 'value-error')
             set_status(f'Pin {pin} ({name}) read failed: {e}')
     except Exception as e:
-        set_value_visual(widgets.value_label, '?', 'value-error')
+        set_value_visual(widgets.value_label, state, '?', 'value-error')
         set_status(f'Pin {pin} ({name}) read failed: {e}')
     finally:
         if req is not None:
             with suppress(Exception):
                 req.release()
 
-def hold_output_level(spec: dict[str, Any], level: bool) -> None:
-    pin = spec['pin']
+
+def hold_output_level(state: PinState, level: bool) -> None:
+    pin = state.pin
     release_held_output(pin)
-    chip_path = f'/dev/{spec["chip"]}'
+    chip_path = f'/dev/{state.chip}'
     chip = gpiod.Chip(chip_path)
     try:
         value = gpiod.line.Value.ACTIVE if level else gpiod.line.Value.INACTIVE
         settings = gpiod.LineSettings(direction=gpiod.line.Direction.OUTPUT, output_value=value)
-        req = chip.request_lines(consumer='gpio3-mon-lock', config={spec['line']: settings})
+        req = chip.request_lines(consumer='gpio3-mon-lock', config={state.line: settings})
         held_outputs[pin] = HeldOutput(chip=chip, request=req, level=level)
+        state.locked = True
     except Exception:
         with suppress(Exception):
             chip.close()
         raise
 
-def set_gpio_output(spec: dict[str, Any], widgets: RowWidgets, checked: bool) -> None:
-    pin = spec['pin']
-    name = spec['name']
-    if spec['line'] is None:
+
+def set_gpio_output(state: PinState, widgets: RowWidgets, checked: bool) -> None:
+    pin = state.pin
+    name = state.original_name
+    if state.line is None:
         set_output_checkbox_safely(widgets, False)
         set_status(f'Pin {pin} ({name}) is not a GPIO line.')
         return
@@ -343,23 +624,25 @@ def set_gpio_output(spec: dict[str, Any], widgets: RowWidgets, checked: bool) ->
             if pin in held_outputs:
                 held = held_outputs[pin]
                 value = gpiod.line.Value.ACTIVE if checked else gpiod.line.Value.INACTIVE
-                held.request.set_value(spec['line'], value)
+                held.request.set_value(state.line, value)
                 held.level = checked
             else:
-                hold_output_level(spec, checked)
-            sync_value_only(widgets, checked)
+                hold_output_level(state, checked)
+            sync_value_only(state, widgets, checked)
+            state.output_checked = checked
             set_output_checkbox_safely(widgets, checked)
             stamp = now_text()
             set_status(f'Pin {pin} ({name}) locked and held at {"1" if checked else "0"}.')
             set_last_read(f'Last write: {stamp}')
             return
         req = None
-        chip_path = f'/dev/{spec["chip"]}'
+        chip_path = f'/dev/{state.chip}'
         with gpiod.Chip(chip_path) as chip:
             value = gpiod.line.Value.ACTIVE if checked else gpiod.line.Value.INACTIVE
             settings = gpiod.LineSettings(direction=gpiod.line.Direction.OUTPUT, output_value=value)
-            req = chip.request_lines(consumer='gpio3-mon-out', config={spec['line']: settings})
-            sync_value_only(widgets, checked)
+            req = chip.request_lines(consumer='gpio3-mon-out', config={state.line: settings})
+            sync_value_only(state, widgets, checked)
+            state.output_checked = checked
             set_output_checkbox_safely(widgets, checked)
             stamp = now_text()
             set_status(f'Pin {pin} ({name}) pulsed to {"1" if checked else "0"} (not locked).')
@@ -379,32 +662,37 @@ def set_gpio_output(spec: dict[str, Any], widgets: RowWidgets, checked: bool) ->
         set_output_checkbox_safely(widgets, not checked)
         set_status(f'Pin {pin} ({name}) write failed: {e}')
 
-def on_output_change(spec: dict[str, Any], widgets: RowWidgets, event) -> None:
+
+def on_output_change(state: PinState, widgets: RowWidgets, event) -> None:
     if suppress_output_callback:
         return
-    set_gpio_output(spec, widgets, bool(event.value))
+    set_gpio_output(state, widgets, bool(event.value))
 
-def on_lock_change(spec: dict[str, Any], widgets: RowWidgets, event) -> None:
+
+def on_lock_change(state: PinState, widgets: RowWidgets, event) -> None:
     if suppress_lock_callback:
         return
-    pin = spec['pin']
-    name = spec['name']
+    pin = state.pin
+    name = state.original_name
     want_lock = bool(event.value)
-    if spec['line'] is None:
+    if state.line is None:
         set_lock_checkbox_safely(widgets, False)
         set_status(f'Pin {pin} ({name}) is not a GPIO line.')
         return
     try:
         if want_lock:
             level = bool(widgets.output_checkbox.value)
-            hold_output_level(spec, level)
-            sync_value_only(widgets, level)
+            hold_output_level(state, level)
+            sync_value_only(state, widgets, level)
+            state.output_checked = level
+            state.locked = True
             set_lock_checkbox_safely(widgets, True)
             set_output_checkbox_safely(widgets, level)
             set_status(f'Pin {pin} ({name}) locked at {"1" if level else "0"}.')
             set_last_read(f'Last write: {now_text()}')
         else:
             release_held_output(pin)
+            state.locked = False
             set_lock_checkbox_safely(widgets, False)
             set_status(f'Pin {pin} ({name}) unlocked.')
             set_last_read(f'Last write: {now_text()}')
@@ -420,24 +708,123 @@ def on_lock_change(spec: dict[str, Any], widgets: RowWidgets, event) -> None:
         set_lock_checkbox_safely(widgets, not want_lock)
         set_status(f'Pin {pin} ({name}) lock operation failed: {e}')
 
+
 def read_all() -> None:
-    for spec in LEFT_ROWS + RIGHT_ROWS:
-        if spec['line'] is None:
+    for state in pin_states.values():
+        if not state.is_gpio:
             continue
-        widgets = row_widgets[spec['pin']]
-        read_gpio_line(spec, widgets)
+        widgets = row_widgets.get(state.pin)
+        if widgets is not None:
+            read_gpio_line(state, widgets)
     set_status('Read-all finished. Some lines may show ? if busy or unavailable.')
     set_last_read(f'Last read: {now_text()}')
 
-def make_value_box(initial: str = '') -> ui.label:
-    lbl = ui.label(initial).classes('value-box value-unread')
-    if initial == '':
-        lbl.text = ''
-    return lbl
+
+def make_value_box(state: PinState) -> ui.label:
+    if state.line is None:
+        return ui.label('').classes('value-box')
+    classes = 'value-box'
+    if state.value_style:
+        classes += f' {state.value_style}'
+    return ui.label(state.value_text).classes(classes)
+
 
 def bind_hover(row, pin: int) -> None:
     row.on('mouseenter', lambda pin=pin: ui.run_javascript(f'gpio3HighlightPin({pin})'))
     row.on('mouseleave', lambda: ui.run_javascript('gpio3ClearPin()'))
+
+
+def render_header() -> None:
+    with ui.row().classes('gpio3-header gap-0'):
+        ui.html('<div class="gpio3-cell pin">Pin</div>')
+        ui.html('<div class="gpio3-cell">Name</div>')
+        ui.html('<div class="gpio3-cell">Linux</div>')
+        ui.html('<div class="gpio3-cell center">Value</div>')
+        ui.html('<div class="gpio3-cell center">Read</div>')
+        ui.html('<div class="gpio3-cell center">Output</div>')
+        ui.html('<div class="gpio3-cell center">Locked</div>')
+
+
+def render_row(state: PinState) -> None:
+    parity = 'odd' if state.pin % 2 else 'even'
+    note_attr = html.escape(state.note or '', quote=True)
+    name_attr = html.escape(state.original_name, quote=True)
+    with ui.element('div').classes('gpio3-row') as row:
+        row.props(
+            f'data-pin="{state.pin}" '
+            f'data-original-name="{name_attr}" '
+            f'data-note="{note_attr}" '
+            f'data-parity="{parity}"'
+        )
+        bind_hover(row, state.pin)
+        ui.html(f'<div class="gpio3-cell pin drag-handle" title="Drag row">{state.pin}</div>')
+        with ui.element('div').classes('gpio3-cell gpio3-name-cell'):
+            title_attr = f' title="{note_attr}"' if note_attr else ''
+            ui.html(f'<div class="gpio3-name-text"{title_attr}>{html.escape(state.original_name)}</div>')
+        ui.html(f'<div class="gpio3-cell">{state.linux_name}</div>')
+        with ui.element('div').classes('gpio3-cell center'):
+            value_label = make_value_box(state)
+        with ui.element('div').classes('gpio3-cell center read-btn'):
+            read_button = ui.button('Read')
+            if not state.is_gpio:
+                read_button.disable()
+        with ui.element('div').classes('gpio3-cell out-cell'):
+            output_checkbox = ui.checkbox(value=state.output_checked)
+            if not state.is_gpio:
+                output_checkbox.disable()
+        with ui.element('div').classes('gpio3-cell lock-cell'):
+            lock_checkbox = ui.checkbox(value=state.locked)
+            if not state.is_gpio:
+                lock_checkbox.disable()
+        widgets = RowWidgets(
+            state=state,
+            value_label=value_label,
+            read_button=read_button,
+            output_checkbox=output_checkbox,
+            lock_checkbox=lock_checkbox,
+        )
+        row_widgets[state.pin] = widgets
+        if state.is_gpio:
+            read_button.on_click(lambda s=state, w=widgets: read_gpio_line(s, w))
+            output_checkbox.on_value_change(lambda e, s=state, w=widgets: on_output_change(s, w, e))
+            lock_checkbox.on_value_change(lambda e, s=state, w=widgets: on_lock_change(s, w, e))
+
+
+@ui.refreshable
+def render_main_panels() -> None:
+    global row_widgets, status_label, last_read_label
+    row_widgets = {}
+    left_rows = get_left_rows()
+    right_rows = get_right_rows()
+
+    with ui.row().classes('main-split'):
+        with ui.column().classes('gpio3-panel gap-3'):
+            ui.label('GPIO-3').classes('table-title')
+            with ui.row().classes('table-toolbar'):
+                ui.button('Read all', on_click=read_all).props('outline color=primary')
+            with ui.row().classes('w-full no-wrap items-start justify-center gap-4'):
+                for side_name, side_rows in (('left', left_rows), ('right', right_rows)):
+                    body_class = 'gpio3-left-body' if side_name == 'left' else 'gpio3-right-body'
+                    with ui.column().classes('gpio3-table gap-0'):
+                        render_header()
+                        with ui.column().classes(f'gap-0 sortable-list gpio3-drop-zone target-gpio3 {body_class}'):
+                            for state in side_rows:
+                                render_row(state)
+            with ui.row().classes('w-full items-center justify-between mt-2'):
+                status_label = ui.label(status_text).classes('footer-note')
+                last_read_label = ui.label(last_read_text).classes('footer-note')
+
+        with ui.column().classes('socket-panel gap-2'):
+            ui.label('GPIO-3 physical socket').classes('table-title')
+            ui.html(f'<div class="socket-wrap">{make_socket_svg()}</div>')
+
+        with ui.column().classes('grouping-panel gap-2'):
+            ui.label('Your Grouping').classes('table-title')
+            with ui.column().classes('gpio3-table gap-0'):
+                render_header()
+                with ui.column().classes('gap-0 sortable-list gpio3-drop-zone target-grouping grouping-body'):
+                    ui.html('<div class="grouping-empty">Drag rows here from GPIO-3</div>')
+
 
 ui.page_title('GPIO-3 Monitor')
 with ui.column().classes('gpio3-page w-full gap-0'):
@@ -446,64 +833,7 @@ with ui.column().classes('gpio3-page w-full gap-0'):
         ui.label(f'Host: {socket.gethostname()}').classes('sysinfo-line')
         ui.label(f'Kernel: {kernel_text()}').classes('sysinfo-line')
         time_label = ui.label(f'Time: {now_text()}').classes('sysinfo-line')
-    with ui.row().classes('main-split'):
-        with ui.column().classes('gpio3-panel gap-3'):
-            ui.label('GPIO-3').classes('table-title')
-            with ui.row().classes('table-toolbar'):
-                ui.button('Read all', on_click=read_all).props('outline color=primary')
-            with ui.row().classes('w-full no-wrap items-start justify-center gap-4'):
-                for side_rows in (LEFT_ROWS, RIGHT_ROWS):
-                    with ui.column().classes('gpio3-table gap-0'):
-                        with ui.row().classes('gpio3-header gap-0'):
-                            ui.html('<div class="gpio3-cell pin">Pin</div>')
-                            ui.html('<div class="gpio3-cell">Name</div>')
-                            ui.html('<div class="gpio3-cell">Linux</div>')
-                            ui.html('<div class="gpio3-cell center">Value</div>')
-                            ui.html('<div class="gpio3-cell center">Read</div>')
-                            ui.html('<div class="gpio3-cell center">Output</div>')
-                            ui.html('<div class="gpio3-cell center">Locked</div>')
-                        for spec in side_rows:
-                            with ui.element('div').classes('gpio3-row') as row:
-                                bind_hover(row, spec['pin'])
-                                ui.html(f'<div class="gpio3-cell pin">{spec["pin"]}</div>')
-                                name_title = f' title="{spec["note"]}"' if spec['note'] else ''
-                                ui.html(f'<div class="gpio3-cell"{name_title}>{spec["name"]}</div>')
-                                ui.html(f'<div class="gpio3-cell">{linux_text(spec)}</div>')
-                                with ui.element('div').classes('gpio3-cell center'):
-                                    value_label = make_value_box('' if spec['line'] is None else '0')
-                                    if spec['line'] is None:
-                                        value_label.text = ''
-                                        value_label.classes(remove='value-unread')
-                                with ui.element('div').classes('gpio3-cell center read-btn'):
-                                    read_button = ui.button('Read')
-                                    if spec['line'] is None:
-                                        read_button.disable()
-                                with ui.element('div').classes('gpio3-cell out-cell'):
-                                    output_checkbox = ui.checkbox(value=False)
-                                    if spec['line'] is None:
-                                        output_checkbox.disable()
-                                with ui.element('div').classes('gpio3-cell lock-cell'):
-                                    lock_checkbox = ui.checkbox(value=False)
-                                    if spec['line'] is None:
-                                        lock_checkbox.disable()
-                                widgets = RowWidgets(
-                                    spec=spec,
-                                    value_label=value_label,
-                                    read_button=read_button,
-                                    output_checkbox=output_checkbox,
-                                    lock_checkbox=lock_checkbox,
-                                )
-                                row_widgets[spec['pin']] = widgets
-                                if spec['line'] is not None:
-                                    read_button.on_click(lambda s=spec, w=widgets: read_gpio_line(s, w))
-                                    output_checkbox.on_value_change(lambda e, s=spec, w=widgets: on_output_change(s, w, e))
-                                    lock_checkbox.on_value_change(lambda e, s=spec, w=widgets: on_lock_change(s, w, e))
-            with ui.row().classes('w-full items-center justify-between mt-2'):
-                status_label = ui.label('Ready. Locked keeps an output line requested and driven until you untick Locked.').classes('footer-note')
-                last_read_label = ui.label('Last read: -').classes('footer-note')
-        with ui.column().classes('socket-panel gap-2'):
-            ui.label('GPIO-3 physical socket').classes('table-title')
-            ui.html(f'<div class="socket-wrap">{make_socket_svg()}</div>')
+    render_main_panels()
 
 ui.timer(1.0, update_clock)
 ui.run(host='0.0.0.0', port=8080, title='GPIO-3 Monitor', show=False)
